@@ -12,6 +12,23 @@ This folder is a static page (`index.html`) plus one optional serverless functio
 
 Without a key, `GET /api/classify` answers `{ready:false}`, Connected stays disabled and the page uses Demo mode. As a plain static host (GitHub Pages, Netlify drop), the function does not run and the page also stays in Demo mode.
 
+## Live articles (about 1,000 real pages)
+
+In the bottom strip on Overview, set the request list to **Live articles**. The page loads about 1,000 real articles (about 250 each for personal finance, autos, travel and health) from Wikipedia's public API, straight from the browser. No key is needed for this step, and nothing is sent to the model yet.
+
+Then choose **Connected** and press **Score 1000 articles**. The page sends 6 articles per call to `/api/classify`, at most 3 calls at a time (about 167 calls in total). Progress shows in the strip, and **Stop** ends the run; unfinished pages can be re-run with **Retry failed**. The articles and the scores are kept in this browser for 24 hours, so reloading does not call Wikipedia or the model again.
+
+- A page's site section is the topic it was found under (it stands in for a publisher-declared section).
+- The baseline arm uses an assumed keyword blocklist on live articles (words such as "killed" or "suicide").
+- Ads, bids, reserves and the 70% publisher share are still simulated. Only the article text and the model's scores are real.
+- "Rule-breaking serves" needs hand-checked labels, which only the 12 sample pages have, so it reads "Not labelled" for live articles.
+- Tables show the first 100 rows; the CSV download has all of them.
+- Estimated cost of one full run with gpt-4o-mini: well under $1 (an estimate from typical token counts, not a measurement).
+
+`vercel.json` raises the scoring function's time limit to 60 seconds so a batch does not time out.
+
+Inside the Claude artifact, outside requests are blocked, so live articles cannot load there; the page says so.
+
 ## What the endpoint does
 
 - `GET /api/classify` tells the page whether a model is configured.

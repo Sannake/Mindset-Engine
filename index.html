@@ -115,7 +115,8 @@ textarea{width:100%;resize:vertical;min-height:110px;line-height:1.5}
 .mode-msg{flex:1 1 auto!important;min-width:140px;margin:0;color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mode-msg.is-bad{color:var(--bad);font-weight:600}
 .sbtn{min-height:26px;padding:0 10px;border:1px solid var(--line-2);border-radius:var(--r-s);background:var(--surface);color:var(--ink);font-size:.8125rem;font-weight:600;cursor:pointer;white-space:nowrap}
-.sbtn:hover{background:var(--pale-purple)}
+.sbtn:hover:not(:disabled){background:var(--pale-purple)}
+.sbtn:disabled{opacity:.45;cursor:not-allowed}
 .sbtn.primary{background:var(--primary);border-color:var(--primary);color:var(--primary-ink)}
 .sbtn.primary:hover{filter:brightness(1.1)}
 .strip select.tiny{min-height:26px;padding:0 24px 0 8px;font-size:.8125rem;max-width:180px}
@@ -1096,7 +1097,7 @@ function writeStore(key, v) { try { localStorage.setItem(key, JSON.stringify(v))
 function save() {
   writeStore(STORE_KEY, { v: 6,
     custom: S.pages.filter(p => p.kind === "custom").map(p => ({ id: p.id, title: p.title, body: p.body, fullText: p.fullText, src: p.src, vertical: p.vertical, topic: p.topic, createdAt: p.createdAt, lifecycle: p.lifecycle, modelRecord: p.modelRecord, notes: p.notes })),
-    overrides: S.overrides, reviewLog: S.reviewLog, scenarios: S.scenarios, drafts: S.drafts,
+    overrides: { ...S.storedOverrides, ...S.overrides }, reviewLog: S.reviewLog, scenarios: S.scenarios, drafts: S.drafts,
     selectedId: S.selectedId, scope: S.scope, includeCustom: S.includeCustom, openDetails: [...S.openDetails] });
 }
 function saveLLM() { writeStore(LLM_KEY, { hash: LLM_HASH, at: S.llm.at, label: S.llm.label, images: !!S.llm.images, results: S.llm.results, timings: S.llm.timings }); }
@@ -1112,6 +1113,7 @@ const S = {
   overrides: {}, reviewLog: [], drafts: {}, reviewFilter: "all", reviewId: null,
   scenarios: [], scenarioId: null, scenarioName: "",
   composer: { title: "", text: "", section: "", msg: "" },
+  live: { status: "idle", count: 0, at: 0, error: "" }, storedOverrides: {},
   mode: "demo",                                      // always starts in deterministic Demo mode
   conn: { status: "checking", label: "", detail: "" },
   llm: { status: "idle", label: "", results: {}, at: null, error: "", pending: [], timings: [], cached: false, images: false },
@@ -1126,12 +1128,12 @@ const S = {
     S.pages.push(p);
   });
   // Restored records are not trusted as stored: every lookup re-validates them (see validateRecord in the engine).
-  if (d.overrides && typeof d.overrides === "object") Object.entries(d.overrides).forEach(([id, rec]) => { if (S.pages.some(p => p.id === id)) S.overrides[id] = rec; });
+  if (d.overrides && typeof d.overrides === "object") Object.entries(d.overrides).forEach(([id, rec]) => { if (S.pages.some(p => p.id === id)) S.overrides[id] = rec; else if (/^wp_/.test(id)) S.storedOverrides[id] = rec; });
   S.reviewLog = Array.isArray(d.reviewLog) ? d.reviewLog : [];
   S.scenarios = Array.isArray(d.scenarios) ? d.scenarios.filter(x => x && x.id && Array.isArray(x.pages)) : [];
   S.drafts = d.drafts && typeof d.drafts === "object" ? d.drafts : {};
   if (d.selectedId && S.pages.some(p => p.id === d.selectedId)) S.selectedId = d.selectedId;
-  if (d.scope === "pilot") S.scope = "pilot";
+  if (d.scope === "pilot" || d.scope === "live") S.scope = d.scope;
   S.includeCustom = !!d.includeCustom;
   if (Array.isArray(d.openDetails)) d.openDetails.forEach(x => typeof x === "string" && S.openDetails.add(x));
 })();
@@ -1269,14 +1271,14 @@ function tabPanel(p) {
 // ---------- data mode: Demo (deterministic) or Connected (after a health check) ----------
 function bottomStrip() {
   const c = S.conn, con = S.mode === "connected", L = S.llm;
-  const vals = SAMPLE_PAGES.map(p => L.results[p.id]).filter(Boolean);
+  const T = scoreTargets(), TN = T.length, vals = T.map(p => L.results[p.id]).filter(Boolean);
   const scored = vals.filter(r => r.state === "scored").length, failed = vals.filter(r => r.state === "failed").length, other = vals.length - scored - failed;
   let msg;
   if (!con) msg = "Demo mode: fixed sample records, same result every run. Nothing is sent anywhere." +
     (c.status === "checking" ? " Checking whether a model is available…" : c.status === "ready" ? " " + c.label + " is available; switch to Connected to score pages live." : " No model is reachable from this view, so Connected mode is off.");
-  else if (L.status === "scoring") msg = "Connected to " + c.label + ". Scoring: " + (SAMPLE_PAGES.length - L.pending.length) + " of " + SAMPLE_PAGES.length + " pages done.";
+  else if (L.status === "scoring") msg = "Connected to " + c.label + ". Scoring: " + (L.total - L.pending.length) + " of " + L.total + " pages done.";
   else if (!vals.length) msg = "Connected to " + c.label + ". No page has been scored yet, so every sample page counts as unknown context until you score it.";
-  else msg = "Connected: " + scored + " of " + SAMPLE_PAGES.length + " pages scored by " + L.label + (other ? ", " + other + " returned unusable output" : "") + (failed ? ", " + failed + " failed" : "") + " · " + fmtTime(L.at) +
+  else msg = "Connected: " + scored + " of " + TN + " pages scored by " + L.label + (other ? ", " + other + " returned unusable output" : "") + (failed ? ", " + failed + " failed" : "") + " · " + fmtTime(L.at) +
     (L.cached ? " (saved answer, reused without a new call)" : "") + (L.timings && L.timings.length ? " · offline classification took " + (Math.max(...L.timings) / 1000).toFixed(1) + " s per batch (measured in this browser)" : "") + ".";
   const sc = S.tab === "overview" ? S.scenarios.find(x => x.id === S.scenarioId) || null : null;
   const customN = S.pages.filter(p => p.kind === "custom").length;
@@ -1290,17 +1292,18 @@ function bottomStrip() {
         h("button", { id: "mode-connected", "aria-pressed": String(con), disabled: c.status !== "ready", title: c.status !== "ready" ? "Available after a model passes the connection check" : null, onclick: () => setMode("connected") }, "Connected")),
       h("p", { class: "mode-msg" + (con && failed && !scored ? " is-bad" : ""), id: "mode-status", role: "status", title: msg }, msg),
       !con && c.status !== "checking" ? h("button", { class: "sbtn", id: "conn-check", onclick: checkConnection }, c.status === "ready" ? "Check again" : "Check connection") : null,
-      con && L.status !== "scoring" ? h("button", { class: "sbtn primary", id: "score-all", onclick: () => scoreSamples(null, vals.length > 0) }, vals.length ? "Re-score " + SAMPLE_PAGES.length : "Score " + SAMPLE_PAGES.length + " pages") : null,
-      con && L.status !== "scoring" && failed ? h("button", { class: "sbtn", id: "retry-failed", onclick: () => scoreSamples(SAMPLE_PAGES.filter(p => (L.results[p.id] || {}).state === "failed").map(p => p.id), true) }, "Retry failed (" + failed + ")") : null,
+      con && L.status !== "scoring" && TN ? h("button", { class: "sbtn primary", id: "score-all", onclick: () => { const todo = T.filter(p => !L.results[p.id]); scoreSamples(S.scope === "live" && todo.length && vals.length ? todo.map(p => p.id) : T.map(p => p.id), vals.length > 0); } }, S.scope === "live" ? (T.length - vals.length ? "Score " + (T.length - vals.length) + " articles" : "Re-score " + TN) : vals.length ? "Re-score " + TN : "Score " + TN + " pages") : null,
+      con && L.status !== "scoring" && failed ? h("button", { class: "sbtn", id: "retry-failed", onclick: () => scoreSamples(T.filter(p => (L.results[p.id] || {}).state === "failed").map(p => p.id), true) }, "Retry failed (" + failed + ")") : null,
       con && L.status === "scoring" ? h("button", { class: "sbtn", id: "score-stop", onclick: () => { if (SCORE_CTL) SCORE_CTL.abort(); } }, "Stop") : null,
       h("span", { class: "strip-sep", "aria-hidden": "true" }),
       S.tab === "overview" ? [
         h("select", { id: "scenario", class: "tiny", "aria-label": "Scenario", onchange: e => { S.scenarioId = e.target.value || null; render(); } },
           h("option", { value: "" }, "Live session"), S.scenarios.map(x => h("option", { value: x.id, selected: x.id === S.scenarioId }, x.name))),
-        !sc ? h("select", { id: "scope", class: "tiny", "aria-label": "Requests", onchange: e => { S.scope = e.target.value; save(); render(); } },
-          h("option", { value: "all", selected: S.scope === "all" }, "All " + SAMPLE_PAGES.length + " pages"), h("option", { value: "pilot", selected: S.scope === "pilot" }, "Finance pilot (" + PILOT_IDS.length + ")")) : null,
+        !sc ? h("select", { id: "scope", class: "tiny", "aria-label": "Requests", onchange: e => { S.scope = e.target.value; save(); if (S.scope === "live" && S.live.status !== "ready") loadLiveArticles(); else render(); } },
+          h("option", { value: "all", selected: S.scope === "all" }, "All " + SAMPLE_PAGES.length + " pages"), h("option", { value: "pilot", selected: S.scope === "pilot" }, "Finance pilot (" + PILOT_IDS.length + ")"), h("option", { value: "live", selected: S.scope === "live" }, S.live.status === "ready" ? "Live articles (" + S.live.count + ")" : "Live articles (~" + LIVE_TARGET.toLocaleString("en-US") + ")")) : null,
+        !sc ? liveNote() : null,
         !sc && customN ? h("label", { class: "check tiny" }, h("input", { type: "checkbox", id: "inc-custom", checked: S.includeCustom, onchange: e => { S.includeCustom = e.target.checked; save(); render(); } }), "+ my " + customN) : null,
-        !sc ? h("button", { class: "sbtn", id: "save-scenario", title: "Freezes page data, settings and classification records so the comparison can be re-run exactly", onclick: saveScenario }, "Save scenario")
+        !sc ? h("button", { class: "sbtn", id: "save-scenario", disabled: S.scope === "live", title: S.scope === "live" ? "Not available for live articles: too large for browser storage. Use the JSON or CSV download." : "Freezes page data, settings and classification records so the comparison can be re-run exactly", onclick: saveScenario }, "Save scenario")
           : h("button", { class: "sbtn", id: "delete-scenario", onclick: () => { S.scenarios = S.scenarios.filter(x => x.id !== sc.id); S.scenarioId = null; save(); toast("Scenario deleted"); } }, "Delete"),
         h("span", { class: "strip-note", id: "scenario-note", title: sc ? frozen : "Scenarios and reviewer overrides are kept in this browser only (local storage)" + (storageOK ? "" : "; storage is blocked here, so they last until you reload") },
           sc ? [repro ? chip("ok", "Re-run reproduces", { id: "repro" }) : chip("bad", "Re-run differs", { id: "repro" }), " " + sc.data_version]
@@ -1332,7 +1335,7 @@ function simBar() {
     h("button", { class: "btn ghost small", id: "simbar-reset", onclick: () => { resetSim(); toast("Campaign settings restored"); } }, "Restore"));
 }
 function pagePicker() {
-  const groups = [["Sample: personal finance", S.pages.filter(p => p.kind === "sample" && p.vertical === "bfsi")], ["Sample: other topics", S.pages.filter(p => p.kind === "sample" && p.vertical !== "bfsi")], ["Your pages", S.pages.filter(p => p.kind === "custom")]];
+  const groups = [...SUPPORTED_VERTICALS.map(v => ["Live: " + VERTICAL_LABEL[v], S.pages.filter(p => p.kind === "live" && p.vertical === v)]), ["Sample: personal finance", S.pages.filter(p => p.kind === "sample" && p.vertical === "bfsi")], ["Sample: other topics", S.pages.filter(p => p.kind === "sample" && p.vertical !== "bfsi")], ["Your pages", S.pages.filter(p => p.kind === "custom")]];
   return h("div", { class: "picker" }, h("label", { for: "pagepick" }, "Page"),
     h("select", { id: "pagepick", onchange: e => { S.selectedId = e.target.value; S.open.clear(); save(); render(); } },
       groups.filter(g => g[1].length).map(([g, list]) => h("optgroup", { label: g }, list.map(p => h("option", { value: p.id, selected: p.id === S.selectedId }, short(p.title, 80)))))));
@@ -1378,7 +1381,7 @@ function donut(id, title, parts, centerTop, centerSub) {
     a0 = a1;
   });
   const svg = sv("svg", { viewBox: "0 0 140 140", width: "140", height: "140", role: "img", "aria-label": title + ". " + parts.map(p => p.label + " " + p.value).join(", ") + " (of " + total + ")" },
-    arcs, sv("text", { x: C, y: C + 2, "text-anchor": "middle", class: "d-big" }, centerTop), centerSub ? sv("text", { x: C, y: C + 18, "text-anchor": "middle", class: "d-sub" }, centerSub) : null);
+    arcs, sv("text", { x: C, y: C + 2, "text-anchor": "middle", class: "d-big", style: String(centerTop).length > 6 ? "font-size:15px" : null }, centerTop), centerSub ? sv("text", { x: C, y: C + 18, "text-anchor": "middle", class: "d-sub" }, centerSub) : null);
   fig.append(h("figcaption", null, title), h("div", { class: "donut-body" }, svg, legend(parts.filter(p => p.value > 0).map(p => ({ color: p.color, label: p.label, value: p.value + " · " + (total ? Math.round(p.value / total * 100) : 0) + "%" })))), h("div", { class: "tip", role: "presentation", hidden: true }));
   return fig;
 }
@@ -1389,7 +1392,7 @@ function lineChart(id, title, sub, series, xNames, fmt) {
   const X = i => m.l + (n > 1 ? i * (W - m.l - m.r) / (n - 1) : 0), Y = v => m.t + (1 - v / top) * (H - m.t - m.b);
   const fig = h("figure", { class: "chart line", id });
   const ticks = []; for (let v = 0; v <= top + 1e-9; v += step) ticks.push(v);
-  const every = n > 8 && W < 400 ? 2 : 1;
+  const every = n > 24 ? Math.ceil(n / (W < 400 ? 5 : 10)) : n > 8 && W < 400 ? 2 : 1;
   const ends = series.map(s => ({ s, y: Y(s.values[n - 1]) })).sort((a, b) => a.y - b.y);
   for (let i = 1; i < ends.length; i++) if (ends[i].y - ends[i - 1].y < 15) ends[i].y = ends[i - 1].y + 15;
   const cross = sv("line", { class: "cross", y1: m.t, y2: H - m.b, x1: 0, x2: 0, visibility: "hidden" });
@@ -1446,6 +1449,7 @@ function mindsetMix(arm) {
 
 // ---------- Overview ----------
 function benchPages() {
+  if (S.scope === "live") return livePages();
   let list = S.pages.filter(p => p.kind === "sample" && (S.scope === "all" || PILOT_IDS.includes(p.id)));
   if (S.includeCustom) list = list.concat(S.pages.filter(p => p.kind === "custom"));
   return list;
@@ -1482,13 +1486,18 @@ function tradeoff(bm, pages) {
   const ev = evaluate(pages);
   const t = x => "“" + short(x.page.title, 46) + "”";
   const s = [];
-  s.push("On these " + n + " sample requests the full layer " + (Math.abs(d) < 0.0005 ? "leaves publisher payout unchanged" : (d < 0 ? "pays publishers " + money(-d, 3) + " less" : "pays publishers " + money(d, 3) + " more") + " per 1,000 requests (" + pct(A.payoutPer1kReq ? d / A.payoutPer1kReq : 0) + ")") +
-    (C.breaks !== A.breaks ? " and cuts rule-breaking serves from " + A.breaks + " to " + C.breaks : ", with rule-breaking serves unchanged at " + C.breaks) + ", while fill " + (C.filled === A.filled ? "stays at " + C.filled + " of " + n : "moves from " + A.filled + " to " + C.filled + " of " + n) + ".");
+  const lab = A.labelled > 0, kind = pages.some(p => p.kind === "live") ? " live-article" : " sample";
+  s.push("On these " + n.toLocaleString("en-US") + kind + " requests the full layer " + (Math.abs(d) < 0.0005 ? "leaves publisher payout unchanged" : (d < 0 ? "pays publishers " + money(-d, 3) + " less" : "pays publishers " + money(d, 3) + " more") + " per 1,000 requests (" + pct(A.payoutPer1kReq ? d / A.payoutPer1kReq : 0) + ")") +
+    (!lab ? "" : C.breaks !== A.breaks ? " and cuts rule-breaking serves from " + A.breaks + " to " + C.breaks : ", with rule-breaking serves unchanged at " + C.breaks) + ", while fill " + (C.filled === A.filled ? "stays at " + C.filled + " of " + n : "moves from " + A.filled + " to " + C.filled + " of " + n) + ".");
   s.push("Suitability rules account for " + signed(rulesEff, 3) + " because they remove high-paying ads from flagged pages" + (ev.fpEx.length ? ", including " + [...new Set(ev.fpEx.map(t))].join(", ") + ", which the label says is not sensitive (a false positive)" : "") + "; authorised modifiers account for " + signed(modEff, 3) + ".");
+  if (!lab) s.push("Rule-breaking serves are not measured here: these pages have no hand-checked labels.");
   if (C.breaks) s.push("The remaining break" + (C.breaks > 1 ? "s are" : " is") + (ev.fnEx.length ? " on " + [...new Set(ev.fnEx.map(t))].join(", ") + ", which the classifier scored below the flag threshold." : " explained in the per-request table."));
   return s.join(" ");
 }
 function overview() {
+  if (!benchContext().pages.length) return [h("section", { class: "card", id: "live-empty" }, h("h2", null, "Live articles"),
+    h("p", null, S.live.status === "loading" ? "Loading articles from Wikipedia: " + S.live.count + " so far…" : S.live.status === "error" ? S.live.error : "No live articles loaded yet."),
+    S.live.status !== "loading" ? h("div", null, h("button", { class: "btn", id: "live-load", onclick: loadLiveArticles }, "Load live articles"), " ", h("button", { class: "btn ghost", onclick: () => { S.scope = "all"; save(); render(); } }, "Back to sample pages")) : null)];
   const B = benchContext(), bm = benchmark(B.pages, B.cfg), A = bm.baseline, R = bm.rules, C = bm.full, n = A.n, L = A.labelled;
   const d = C.payoutPer1kReq - A.payoutPer1kReq;
   const changed = arm => B.pages.filter((p, i) => (A.results[i].winner || {}).c !== (bm[arm].results[i].winner || {}).c).length;
@@ -1501,14 +1510,15 @@ function overview() {
         kpi("kpi-gross", "Advertiser spend / 1k requests", money(C.grossPer1kReq, 3), "Baseline " + money(A.grossPer1kReq, 3), deltaChip(C.grossPer1kReq - A.grossPer1kReq, true, signed(C.grossPer1kReq - A.grossPer1kReq, 3))),
         kpi("kpi-network", "Network share / 1k requests", money(C.grossPer1kReq - C.payoutPer1kReq, 3), "Assumed " + Math.round((1 - POLICY.publisherShare) * 100) + "% of spend · baseline " + money(A.grossPer1kReq - A.payoutPer1kReq, 3), null)),
       h("div", { class: "charts biz" },
-        h("div", { class: "card chart-card" }, lineChart("ch-payout", "Publisher payout per 1,000 requests, running average", "x-axis: sample requests in order (not time)", runningPayout(bm), B.pages.map((p, i) => (i + 1) + ". " + short(p.title, 48)), v => money(v, 2))),
+        h("div", { class: "card chart-card" }, lineChart("ch-payout", "Publisher payout per 1,000 requests, running average", "x-axis: requests in order (not time)", runningPayout(bm), B.pages.map((p, i) => (i + 1) + ". " + short(p.title, 48)), v => money(v, 2))),
         h("div", { class: "card chart-card pair" },
           donut("ch-win-a", "Who wins · baseline (A)", winnerMix(A), A.filled + "/" + n, "filled"),
           donut("ch-win-c", "Who wins · full layer (C)", winnerMix(C), C.filled + "/" + n, "filled")))),
     h("section", { class: "metrics", "aria-labelledby": "plat-h" },
       h("div", { class: "sec-head" }, h("h2", { id: "plat-h" }, "Platform metrics"), h("p", { class: "muted small" }, "Context layer health on the same requests")),
       h("div", { class: "kpis" },
-        kpi("kpi-breaks", "Rule-breaking serves", C.breaks + " of " + L, "Vs evaluation labels · baseline " + A.breaks + " of " + L, deltaChip(C.breaks - A.breaks, false, Math.abs(C.breaks - A.breaks) + (C.breaks > A.breaks ? " more" : " fewer"))),
+        L ? kpi("kpi-breaks", "Rule-breaking serves", C.breaks + " of " + L, "Vs evaluation labels · baseline " + A.breaks + " of " + L, deltaChip(C.breaks - A.breaks, false, Math.abs(C.breaks - A.breaks) + (C.breaks > A.breaks ? " more" : " fewer")))
+          : kpi("kpi-breaks", "Rule-breaking serves", "Not labelled", "No hand-checked labels for these pages", null),
         kpi("kpi-coverage", "Usable context", C.usable + "/" + n, "Verified and fresh · baseline reads none", null),
         kpi("kpi-review", "Pages needing review", String(B.pages.filter(p => reviewItems(p, B.cfg.now).length).length), "Low confidence, near a threshold or failed", null),
         kpi("kpi-excluded", "Bids held back by context", C.results.reduce((a, r) => a + r.rows.filter(x => !x.eligible && x.stage === "context").length, 0) + " of " + C.results.reduce((a, r) => a + r.rows.length, 0), "Platform policy, opt-outs, unverified pages", null)),
@@ -1526,11 +1536,12 @@ function overview() {
           h("td", { class: "num" }, x.filled + "/" + n), h("td", { class: "num" }, x.breaks + " of " + L), h("td", { class: "num" }, x.usable + "/" + n),
           h("td", { class: "num" }, a.key === "baseline" ? "–" : changed(a.key) + " of " + n)); })))),
       h("p", { class: "explain", id: "tradeoff" }, tradeoff(bm, B.pages)),
-      h("p", { class: "muted small" }, "Simulated on hand-made sample data with assumed reserves and a 70% publisher share. " + n + " requests, " + L + " with evaluation labels. Not a forecast or a measurement.")),
-    disclosure("ov-requests", "Per-request results (" + n + ")",
+      h("p", { class: "muted small" }, (B.pages.some(p => p.kind === "live") ? "Article text is real (Wikipedia); ads, bids, reserves and the 70% publisher share are simulated. " : "Simulated on hand-made sample data with assumed reserves and a 70% publisher share. ") + n.toLocaleString("en-US") + " requests, " + L + " with evaluation labels. Not a forecast or a measurement.")),
+    disclosure("ov-requests", "Per-request results (" + n.toLocaleString("en-US") + ")",
+      n > ROW_CAP ? h("p", { class: "muted small" }, "Showing the first " + ROW_CAP + " of " + n.toLocaleString("en-US") + ". Download the CSV for all rows.") : null,
       h("div", { class: "tablewrap" }, h("table", { id: "per-request" },
         h("thead", null, h("tr", null, h("th", { scope: "col" }, "Page"), h("th", { scope: "col" }, "Topic used"), h("th", { scope: "col" }, "Context"), h("th", { scope: "col" }, "A: baseline ad"), h("th", { scope: "col" }, "C: full-layer ad"), h("th", { scope: "col", class: "num" }, "Payout C − A"), h("th", { scope: "col" }, "Breaks a rule (A / C)"))),
-        h("tbody", null, B.pages.map((p, i) => { const a = A.results[i], c = C.results[i];
+        h("tbody", null, B.pages.slice(0, ROW_CAP).map((p, i) => { const a = A.results[i], c = C.results[i];
           return h("tr", null, h("td", null, short(p.title, 60)), h("td", null, vLabel(c.topic.topic) + (c.topic.basis === "predicted" ? " (predicted)" : "")), h("td", null, ctxChip(c.ctx)),
             h("td", null, a.winner ? a.winner.c.name : "No ad"), h("td", null, c.winner ? c.winner.c.name : "No ad"), h("td", { class: "num" }, signed(c.payout - a.payout, 3)),
             h("td", null, p.evalLabel ? (breaksRule(a) ? "Yes" : "No") + " / " + (breaksRule(c) ? "Yes" : "No") : "No label")); }))))),
@@ -1586,7 +1597,7 @@ function diagnostics(pages, C) {
       h("li", null, "Mean cosine between page and served ad (full layer): " + (rel.length ? (rel.reduce((a, x) => a + x, 0) / rel.length).toFixed(2) : "–") + " over " + rel.length + " served requests.")),
     h("div", { class: "tablewrap" }, h("table", null,
       h("thead", null, h("tr", null, h("th", { scope: "col" }, "Page"), Object.keys(INDUSTRY).map(k => h("th", { scope: "col", class: "num" }, INDUSTRY[k].label)), h("th", { scope: "col" }, "Nearest"))),
-      h("tbody", null, pages.map(p => { const v = vecOf(p).dist; return h("tr", null, h("td", null, short(p.title, 48)), Object.keys(INDUSTRY).map(k => h("td", { class: "num" }, v.rows.find(r => r.k === k).sim.toFixed(2))), h("td", null, v.nearest === "unknown" ? "No clear industry" : INDUSTRY[v.nearest].label)); }))))
+      h("tbody", null, pages.slice(0, ROW_CAP).map(p => { const v = vecOf(p).dist; return h("tr", null, h("td", null, short(p.title, 48)), Object.keys(INDUSTRY).map(k => h("td", { class: "num" }, v.rows.find(r => r.k === k).sim.toFixed(2))), h("td", null, v.nearest === "unknown" ? "No clear industry" : INDUSTRY[v.nearest].label)); }))))
   ];
 }
 
@@ -1865,7 +1876,7 @@ function review() {
       h("p", { class: "muted small" }, "A page joins the queue when confidence is below 0.80, a sensitivity score is within 0.15 of the 0.30 threshold, a flag removes ads (audited), classification failed, or a record fails validation. Overrides are stored in this browser only" + (storageOK ? " (local storage)." : "; storage is blocked here, so they last until you reload.")),
       h("div", { class: "tablewrap" }, h("table", { id: "queue" },
         h("thead", null, h("tr", null, h("th", { scope: "col" }, "Page"), h("th", { scope: "col" }, "Reason"), h("th", { scope: "col" }, "Status"), h("th", { scope: "col" }, h("span", { class: "sr" }, "Actions")))),
-        h("tbody", null, list.length ? list.map(p => { const items = reviewItems(p);
+        h("tbody", null, list.length ? list.slice(0, ROW_CAP).map(p => { const items = reviewItems(p);
           return h("tr", { class: p.id === S.reviewId ? "sel" : "" }, h("td", null, short(p.title, 64), p.kind === "custom" ? h("span", { class: "sub" }, "Your page") : null),
             h("td", null, items.length ? items.map(x => h("div", { class: "small" }, x.text)) : h("span", { class: "small" }, "Override in use")), h("td", null, reviewStatus(p, items)),
             h("td", { class: "acts" }, h("button", { class: "btn ghost small", id: "rv-open-" + p.id, "aria-pressed": String(p.id === S.reviewId), onclick: () => { S.reviewId = p.id; render(); const el = document.getElementById("rv-panel"); if (el) el.scrollIntoView({ block: "start" }); } }, "Review"),
@@ -2001,9 +2012,80 @@ function buildCSV() {
 }
 function downloadCSV() { saveFile("mindset-engine-comparison-" + stamp() + ".csv", buildCSV(), "text/csv"); }
 
+// ---------- live articles (real pages from Wikipedia's public API; only where this view may make outside requests) ----------
+const LIVE_KEY = "mindset-engine-live-articles-v1", LIVE_TTL_MS = 24 * 3600e3, LIVE_TARGET = 1000, LIVE_PER_VERTICAL = 250, ROW_CAP = 100;
+const LIVE_API = "https://en.wikipedia.org/w/api.php";
+// Search topics per site section. A page's section is the topic it was found under (stands in for a publisher-declared section).
+const LIVE_QUERIES = {
+  bfsi: ["home loan", "personal loan", "credit card", "mutual fund", "fixed deposit", "life insurance", "income tax", "credit score", "stock market index", "retirement savings", "debt collection", "personal bankruptcy", "microfinance", "digital payments India"],
+  auto: ["sport utility vehicle", "electric car", "car dealership", "motorcycle", "hybrid vehicle", "fuel economy in automobiles", "automobile safety", "used car", "car insurance", "traffic collision", "Indian automotive industry", "car rental", "electric vehicle charging", "pickup truck"],
+  travel: ["budget airline", "hotel chain", "tourism in India", "travel visa", "cruise ship", "backpacking travel", "airport", "national park", "rail transport in India", "travel insurance", "hill station", "aviation accident", "heritage tourism", "beach resort"],
+  health: ["type 2 diabetes", "hypertension", "fitness exercise", "nutrition", "mental health", "vaccination", "health insurance", "ayurveda", "sleep", "influenza", "cancer screening", "yoga", "dental care", "pandemic"]
+};
+// Assumed stand-in for "today's keyword blocklist" in the baseline arm (live articles only; sample pages keep their hand-set flag).
+const LIVE_BLOCKLIST = /\b(killed|deaths?|dead|fatal(ities|ity)?|suicide|murder(ed|s)?|massacre|terror(ism|ist)?)\b/i;
+function livePage(a) {
+  return { id: a.id, kind: "live", title: a.title, body: short(a.text, 420), fullText: a.text, src: a.url.replace(/^https?:\/\//, ""), url: a.url, vertical: a.vertical, topic: VERTICAL_LABEL[a.vertical] + " (source topic: " + a.query + ")",
+    keywordBlocked: LIVE_BLOCKLIST.test(a.title + " " + a.text), sim: "normal", record: null, modelRecord: null, evalLabel: null, notes: [], lifecycle: { state: "not_scored" } };
+}
+function addLivePages(articles) {
+  const have = new Set(S.pages.map(p => p.id));
+  articles.forEach(a => { if (!have.has(a.id)) S.pages.push(livePage(a)); });
+  Object.entries(S.storedOverrides || {}).forEach(([id, rec]) => { if (S.pages.some(p => p.id === id)) S.overrides[id] = rec; });
+  applyScores();
+}
+async function pool(tasks, n, signal) {
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, tasks.length) }, async () => { while (i < tasks.length && !(signal && signal.aborted)) { const k = i++; await tasks[k](); } }));
+}
+async function loadLiveArticles() {
+  if (S.live.status === "loading") return;
+  const cached = readStore(LIVE_KEY);
+  if (cached && Array.isArray(cached.articles) && cached.articles.length && Date.now() - cached.at < LIVE_TTL_MS) {
+    S.live = { status: "ready", count: cached.articles.length, at: cached.at, error: "", cached: true };
+    addLivePages(cached.articles); render(); return;
+  }
+  S.live = { status: "loading", count: 0, at: 0, error: "", cached: false }; render();
+  const seen = new Set(), byV = {}, articles = [];
+  const tasks = [];
+  Object.entries(LIVE_QUERIES).forEach(([v, qs]) => { byV[v] = 0; qs.forEach(q => [0, 20].forEach(off => tasks.push(async () => {
+    if (byV[v] >= LIVE_PER_VERTICAL) return;
+    const url = LIVE_API + "?action=query&format=json&formatversion=2&origin=*&generator=search&gsrnamespace=0&gsrlimit=20&gsroffset=" + off + "&gsrsearch=" + encodeURIComponent(q) +
+      "&prop=extracts|info&exintro=1&explaintext=1&exlimit=20&inprop=url";
+    let j = null;
+    for (let attempt = 0; attempt < 2 && !j; attempt++) {
+      try { const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 15000); const r = await fetch(url, { signal: ctl.signal }); clearTimeout(t); j = r.ok ? await r.json() : null; } catch (e) { j = null; }
+    }
+    if (!j) { S.live.failures = (S.live.failures || 0) + 1; return; }
+    ((j.query && j.query.pages) || []).sort((a, b) => (a.index || 0) - (b.index || 0)).forEach(pg => {
+      const text = String(pg.extract || "").replace(/\s+/g, " ").trim();
+      if (!pg.pageid || seen.has(pg.pageid) || text.split(" ").length < 40 || byV[v] >= LIVE_PER_VERTICAL || /may refer to|disambiguation/i.test(text.slice(0, 200))) return;
+      seen.add(pg.pageid); byV[v]++;
+      articles.push({ id: "wp_" + pg.pageid, title: String(pg.title).slice(0, 200), text: text.slice(0, 2400), url: pg.fullurl || ("https://en.wikipedia.org/?curid=" + pg.pageid), vertical: v, query: q });
+    });
+    S.live.count = articles.length; render();
+  })))});
+  await pool(tasks, 4);
+  if (!articles.length) { S.live = { status: "error", count: 0, at: 0, error: "No articles could be loaded. Outside requests may be blocked in this view (they are inside the Claude page); open your own deployed site instead.", cached: false }; render(); return; }
+  S.live = { status: "ready", count: articles.length, at: Date.now(), error: "", cached: false, failures: S.live.failures || 0 };
+  writeStore(LIVE_KEY, { at: S.live.at, articles });
+  addLivePages(articles);
+  toast("Loaded " + articles.length + " live articles from Wikipedia");
+}
+function livePages() { return S.pages.filter(p => p.kind === "live"); }
+function scoreTargets() { return S.scope === "live" ? livePages() : SAMPLE_PAGES; }
+function liveNote() {
+  if (S.scope !== "live") return null;
+  const L = S.live;
+  if (L.status === "loading") return chip("info", "Loading articles: " + L.count + " of about " + LIVE_TARGET, { id: "live-status" });
+  if (L.status === "error") return chip("bad", "Live articles unavailable", { id: "live-status", title: L.error });
+  if (L.status === "ready") return chip("neutral", L.count + " Wikipedia articles" + (L.cached ? " (saved copy)" : ""), { id: "live-status", title: "Loaded " + fmtTime(L.at) + ". Real article text from Wikipedia's public API; ads, bids and prices are still simulated." });
+  return null;
+}
+
 // ---------- scores per mode ----------
 function modelState(p) {
-  if (S.mode !== "connected") return { rec: makeRecord(p, p.pred, LOAD_TIME - SAMPLE_AGE, "sample"), lc: { state: "classified" }, notes: [] };
+  if (S.mode !== "connected") return p.kind === "live" ? { rec: null, lc: { state: "not_scored" }, notes: [] } : { rec: makeRecord(p, p.pred, LOAD_TIME - SAMPLE_AGE, "sample"), lc: { state: "classified" }, notes: [] };
   const L = S.llm.results[p.id];
   if (!L) return { rec: null, lc: { state: S.llm.status === "scoring" && S.llm.pending.includes(p.id) ? "scoring" : "not_scored" }, notes: [] };
   if (L.state === "scored") {
@@ -2020,7 +2102,7 @@ function modelState(p) {
 function applyScores(only) {
   S.pages.forEach(p => {
     if (only && p.id !== only) return;
-    if (p.kind === "sample") { const m = modelState(p); p.modelRecord = m.rec; p.lifecycle = m.lc; p.notes = m.notes; }
+    if (p.kind === "sample" || p.kind === "live") { const m = modelState(p); p.modelRecord = m.rec; p.lifecycle = m.lc; p.notes = m.notes; }
     p.record = S.overrides[p.id] || p.modelRecord || null;
   });
 }
@@ -2094,18 +2176,21 @@ const withImage = (it, p) => PROVIDER && PROVIDER.images && p && p.image ? { ...
 function storeResults(parsed, at, label) { Object.entries(parsed).forEach(([id, r]) => { S.llm.results[id] = { ...r, at, label }; }); }
 async function scoreSamples(ids, refresh) {
   if (!PROVIDER || S.llm.status === "scoring") return;
-  ids = ids || SAMPLE_PAGES.map(p => p.id);
+  ids = ids || scoreTargets().map(p => p.id);
+  const byId = new Map(S.pages.map(p => [p.id, p]));
   const ctl = new AbortController(); SCORE_CTL = ctl;
   ids.forEach(id => { delete S.llm.results[id]; });
-  S.llm = { ...S.llm, status: "scoring", label: PROVIDER.label, pending: ids.slice(), error: "", cached: false, timings: [] };
+  S.llm = { ...S.llm, status: "scoring", label: PROVIDER.label, pending: ids.slice(), total: ids.length, error: "", cached: false, timings: [] };
   applyScores(); render();
   const size = PROVIDER.images ? Math.max(1, Math.min(6, PROVIDER.maxImages || 1)) : 6;
-  const items = ids.map(id => llmItem(SAMPLE_PAGES.find(p => p.id === id))), batches = [];
+  const items = ids.map(id => llmItem(byId.get(id))), batches = [];
   for (let i = 0; i < items.length; i += size) batches.push(items.slice(i, i + size));
-  await Promise.all(batches.map(async b => {
+  let doneBatches = 0, lastRender = 0;
+  await pool(batches.map(b => async () => {
     const t0 = performance.now();
     try {
-      const raw = await PROVIDER.classify(b.map(it => withImage(it, SAMPLE_PAGES.find(p => p.id === it.id))), { refresh: !!refresh, fresh: ids.length === 1, signal: ctl.signal });
+      if (ctl.signal.aborted) throw { code: "cancelled" };
+      const raw = await PROVIDER.classify(b.map(it => withImage(it, byId.get(it.id))), { refresh: !!refresh, fresh: ids.length === 1, signal: ctl.signal });
       S.llm.timings.push(performance.now() - t0);
       storeResults(parseClassification(raw, b), Date.now(), PROVIDER.label);
     } catch (e) {
@@ -2113,8 +2198,10 @@ async function scoreSamples(ids, refresh) {
       b.forEach(it => { S.llm.results[it.id] = { state: "failed", detail: e && e.code === "cancelled" ? "Scoring was stopped before this page was done." : "Live model call failed: " + llmErrorText(e) + ".", notes: [], at, label: PROVIDER.label, code: e && e.code }; });
     }
     S.llm.pending = S.llm.pending.filter(id => !b.some(it => it.id === id));
-    applyScores(); render();
-  }));
+    doneBatches++;
+    if (doneBatches % 10 === 0) saveLLM();
+    if (batches.length < 20 || performance.now() - lastRender > 700) { lastRender = performance.now(); applyScores(); render(); }
+  }), PROVIDER.id === "server" ? 3 : 4);
   SCORE_CTL = null;
   S.llm.status = "done"; S.llm.at = Date.now(); S.llm.images = !!PROVIDER.images;
   saveLLM(); applyScores();
@@ -2132,6 +2219,7 @@ function footer() {
 setInterval(() => { if (document.visibilityState === "visible" && !(document.activeElement && document.activeElement.matches("input,textarea,select"))) render(); }, 60000);
 applyScores();
 { const t = tabFromHash(); if (t) S.tab = t; }
+if (S.scope === "live") setTimeout(loadLiveArticles, 0);
 window.addEventListener("hashchange", () => { const t = tabFromHash(); if (t && t !== S.tab) { S.tab = t; render(); } });
 render();
 checkConnection();      // a health check only: nothing is sent for scoring until the viewer asks
