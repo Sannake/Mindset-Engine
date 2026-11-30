@@ -1095,7 +1095,7 @@ function save() {
   writeStore(STORE_KEY, { v: 6,
     custom: S.pages.filter(p => p.kind === "custom").map(p => ({ id: p.id, title: p.title, body: p.body, fullText: p.fullText, src: p.src, vertical: p.vertical, topic: p.topic, createdAt: p.createdAt, lifecycle: p.lifecycle, modelRecord: p.modelRecord, notes: p.notes })),
     overrides: { ...S.storedOverrides, ...S.overrides }, reviewLog: S.reviewLog, scenarios: S.scenarios, drafts: S.drafts,
-    selectedId: S.selectedId, scope: S.scope, includeCustom: S.includeCustom, liveAreas: S.liveAreas, openDetails: [...S.openDetails] });
+    selectedId: S.selectedId, scope: S.scope, includeCustom: S.includeCustom, areas: S.liveAreas, openDetails: [...S.openDetails] });
 }
 function saveLLM() { writeStore(LLM_KEY, { hash: LLM_HASH, at: S.llm.at, label: S.llm.label, images: !!S.llm.images, results: S.llm.results, timings: S.llm.timings }); }
 function loadLLM() { const d = readStore(LLM_KEY); return d && d.hash === LLM_HASH && d.results && typeof d.at === "number" && Date.now() - d.at < LLM_CACHE_MS ? d : null; }
@@ -1110,7 +1110,7 @@ const S = {
   overrides: {}, reviewLog: [], drafts: {}, reviewFilter: "all", reviewId: null,
   scenarios: [], scenarioId: null, scenarioName: "",
   composer: { title: "", text: "", section: "", msg: "" },
-  live: { status: "idle", count: 0, at: 0, error: "" }, storedOverrides: {}, liveAreas: ["bfsi"],
+  live: { status: "idle", count: 0, at: 0, error: "" }, storedOverrides: {}, liveAreas: ["bfsi", "auto", "travel", "health"],
   mode: "demo",                                      // always starts in deterministic Demo mode
   conn: { status: "checking", label: "", detail: "" },
   llm: { status: "idle", label: "", results: {}, at: null, error: "", pending: [], timings: [], cached: false, images: false },
@@ -1132,7 +1132,7 @@ const S = {
   if (d.selectedId && S.pages.some(p => p.id === d.selectedId)) S.selectedId = d.selectedId;
   if (d.scope === "pilot" || d.scope === "live") S.scope = d.scope;
   S.includeCustom = !!d.includeCustom;
-  if (Array.isArray(d.liveAreas)) { const a = d.liveAreas.filter(x => SUPPORTED_VERTICALS.includes(x)); if (a.length) S.liveAreas = a; }
+  if (Array.isArray(d.areas)) { const a = d.areas.filter(x => SUPPORTED_VERTICALS.includes(x)); if (a.length) S.liveAreas = a; }
   if (Array.isArray(d.openDetails)) d.openDetails.forEach(x => typeof x === "string" && S.openDetails.add(x));
 })();
 (function restoreLLM() { const d = loadLLM(); if (d) S.llm = { ...S.llm, status: "done", label: d.label, results: d.results, at: d.at, cached: true, images: !!d.images, timings: d.timings || [] }; })();
@@ -1272,7 +1272,7 @@ function bottomStrip() {
   const T = scoreTargets(), TN = T.length, vals = T.map(p => L.results[p.id]).filter(Boolean);
   const scored = vals.filter(r => r.state === "scored").length, failed = vals.filter(r => r.state === "failed").length, other = vals.length - scored - failed;
   let msg;
-  if (!con) msg = "Demo mode: fixed sample records, same result every run. Nothing is sent anywhere." +
+  if (!con) msg = (S.scope === "live" ? "Demo mode: live articles scored instantly in this browser by the keyword model (not GPT)." : "Demo mode: fixed sample records, same result every run. Nothing is sent anywhere.") +
     (c.status === "checking" ? " Checking whether a model is available…" : c.status === "ready" ? " " + c.label + " is available; switch to Connected to score pages live." : " No model is reachable from this view, so Connected mode is off.");
   else if (L.status === "scoring") msg = "Connected to " + c.label + ". Scoring: " + (L.total - L.pending.length) + " of " + L.total + " pages done.";
   else if (!vals.length) msg = "Connected to " + c.label + ". No page has been scored yet, so every sample page counts as unknown context until you score it.";
@@ -1460,7 +1460,7 @@ function benchContext() {
   return { scenario: null, pages: benchPages(), cfg: liveCfg() };
 }
 function fingerprint(bm) { return hashId(JSON.stringify(ARMS.map(a => bm[a.key].results.map(r => [r.page.id, r.winner ? r.winner.c.id : null, Math.round(r.payout * 1e6)])))); }
-function dataSourceLabel() { return S.mode === "connected" ? "Connected: " + (S.llm.label || S.conn.label) : "Demo: fixed sample records"; }
+function dataSourceLabel() { return S.mode === "connected" ? "Connected: " + (S.llm.label || S.conn.label) : S.scope === "live" ? "Demo: live articles, instant keyword model" : "Demo: fixed sample records"; }
 function saveScenario() {
   const pages = benchPages(), cfg = liveCfg(), bm = benchmark(pages, cfg);
   const n = S.scenarios.length + 1;
@@ -1498,7 +1498,7 @@ function overview() {
     return [h("section", { class: "card", id: "live-empty" }, h("h2", null, "Live articles"),
       h("p", null, "Areas: "), areaPicker(),
       h("p", null, S.live.status === "loading" ? "Loading relevant articles from Wikipedia: " + n + " so far…" : S.live.status === "error" ? S.live.error
-        : n ? n + " relevant articles loaded for " + areaNames() + ". The Overview counts only articles scored by the live model, so nothing is shown yet. " + (con ? "Press Score in the bottom strip." : "Switch to Connected in the bottom strip, then press Score.")
+        : n ? n + " relevant articles loaded for " + areaNames() + ". " + (con ? "In Connected mode the Overview counts only articles scored by GPT, so nothing is shown yet. Press Score in the bottom strip, or switch to Demo for instant on-device scores." : "None could be scored by the on-device keyword model.")
         : "No live articles loaded yet."),
       S.live.status !== "loading" ? h("div", null, !n ? h("button", { class: "btn", id: "live-load", onclick: loadLiveArticles }, "Load live articles") : null, " ", h("button", { class: "btn ghost", onclick: () => { S.scope = "all"; save(); render(); } }, "Back to sample pages")) : null)]; }
   const B = benchContext(), bm = benchmark(B.pages, B.cfg), A = bm.baseline, R = bm.rules, C = bm.full, n = A.n, L = A.labelled;
@@ -2030,7 +2030,7 @@ const LIVE_QUERIES = {
 // Assumed stand-in for "today's keyword blocklist" in the baseline arm (live articles only; sample pages keep their hand-set flag).
 const LIVE_BLOCKLIST = /\b(killed|deaths?|dead|fatal(ities|ity)?|suicide|murder(ed|s)?|massacre|terror(ism|ist)?)\b/i;
 function livePage(a) {
-  return { id: a.id, kind: "live", title: a.title, body: short(a.text, 420), fullText: a.text, src: a.url.replace(/^https?:\/\//, ""), url: a.url, vertical: a.vertical, topic: VERTICAL_LABEL[a.vertical] + " (source topic: " + a.query + ")",
+  return { id: a.id, kind: "live", loadedAt: a.at || Date.now(), title: a.title, body: short(a.text, 420), fullText: a.text, src: a.url.replace(/^https?:\/\//, ""), url: a.url, vertical: a.vertical, topic: VERTICAL_LABEL[a.vertical] + " (source topic: " + a.query + ")",
     keywordBlocked: LIVE_BLOCKLIST.test(a.title + " " + a.text), sim: "normal", record: null, modelRecord: null, evalLabel: null, notes: [], lifecycle: { state: "not_scored" } };
 }
 function addLivePages(articles) {
@@ -2082,7 +2082,19 @@ async function loadLiveArticles() {
   toast("Loaded " + added + " relevant articles for " + need.map(v => VERTICAL_LABEL[v]).join(", ") + (dropped ? "; skipped " + dropped + " off-topic" : ""));
 }
 function livePages() { return S.pages.filter(p => p.kind === "live" && S.liveAreas.includes(p.vertical)); }
-function isLiveScored(p) { const r = S.mode === "connected" && S.llm.results[p.id]; return !!r && r.state === "scored"; }
+// Demo mode: live articles are scored instantly in this browser by the keyword heuristic (no network, no model).
+const QUICK = new Map();
+function quickScore(p) { if (!QUICK.has(p.id)) QUICK.set(p.id, scoreText(p.title + ". " + (p.fullText || p.body || ""))); return QUICK.get(p.id); }
+function quickState(p) {
+  const s = quickScore(p);
+  if (s.state !== "scored") return { rec: null, lc: { state: s.state, detail: s.detail }, notes: s.notes || [] };
+  const rec = makeRecord(p, { mindset: s.mindset, sens: s.sens, conf: s.conf, evidence: s.evidence, topic: s.topic, vertical: s.vertical }, p.loadedAt || S.live.at || Date.now(), "heuristic");
+  return { rec, lc: { state: rec.status }, notes: s.notes || [] };
+}
+function isLiveScored(p) {
+  if (S.mode !== "connected") return quickScore(p).state === "scored";
+  const r = S.llm.results[p.id]; return !!r && r.state === "scored";
+}
 function liveScored() { return livePages().filter(isLiveScored); }
 function scoreTargets() { return S.scope === "live" ? livePages() : SAMPLE_PAGES; }
 function areaNames() { return S.liveAreas.map(v => VERTICAL_LABEL[v]).join(", "); }
@@ -2102,13 +2114,14 @@ function liveNote() {
   const L = S.live, n = livePages().length, k = liveScored().length;
   if (L.status === "loading") return chip("info", "Loading relevant articles: " + L.count, { id: "live-status" });
   if (L.status === "error") return chip("bad", "Live articles unavailable", { id: "live-status", title: L.error });
-  if (L.status === "ready") return chip(k ? "ok" : "neutral", k + " of " + n + " articles scored" + (L.cached ? " (saved copy)" : ""), { id: "live-status", title: "Up to " + LIVE_PER_AREA + " Wikipedia articles per chosen area, kept only when their text is nearest to that area" + (L.dropped ? " (" + L.dropped + " off-topic skipped)" : "") + ". Only scored articles count in the Overview. Loaded " + fmtTime(L.at) + "; ads, bids and prices are still simulated." });
+  if (L.status === "ready") return chip(k ? "ok" : "neutral", k + " of " + n + " articles scored" + (S.mode === "connected" ? " by GPT" : " instantly (keyword model)") + (L.cached ? " · saved copy" : ""), { id: "live-status", title: "Up to " + LIVE_PER_AREA + " Wikipedia articles per chosen area, kept only when their text is nearest to that area" + (L.dropped ? " (" + L.dropped + " off-topic skipped)" : "") + ". Only scored articles count in the Overview. Demo mode scores them instantly in this browser with the keyword heuristic (not GPT); Connected mode uses GPT. Loaded " + fmtTime(L.at) + "; ads, bids and prices are still simulated." });
   return null;
 }
 
 // ---------- scores per mode ----------
 function modelState(p) {
-  if (S.mode !== "connected") return p.kind === "live" ? { rec: null, lc: { state: "not_scored" }, notes: [] } : { rec: makeRecord(p, p.pred, LOAD_TIME - SAMPLE_AGE, "sample"), lc: { state: "classified" }, notes: [] };
+  if (S.mode !== "connected" && p.kind === "live") return quickState(p);
+  if (S.mode !== "connected") return { rec: makeRecord(p, p.pred, LOAD_TIME - SAMPLE_AGE, "sample"), lc: { state: "classified" }, notes: [] };
   const L = S.llm.results[p.id];
   if (!L) return { rec: null, lc: { state: S.llm.status === "scoring" && S.llm.pending.includes(p.id) ? "scoring" : "not_scored" }, notes: [] };
   if (L.state === "scored") {
